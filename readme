@@ -1,0 +1,158 @@
+Estructura de la tarea 
+
+1. Se debe de crear  una red para que los contenedores se comuniquen:
+
+docker network create mongo-network
+
+
+2. Crear  los 3 contenedores MongoDB con Replica Set
+
+docker run -d \
+  --name mongo1 \
+  --network mongo-network \
+  -p 27019:27017 \
+  -e MONGO_INITDB_ROOT_USERNAME=admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=password123 \
+  mongo:latest \
+  --replSet myReplicaSet --bind_ip_all
+
+docker run -d \
+  --name mongo2 \
+  --network mongo-network \
+  -p 27020:27017 \
+  -e MONGO_INITDB_ROOT_USERNAME=admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=password123 \
+  mongo:latest \
+  --replSet myReplicaSet --bind_ip_all
+
+docker run -d \
+  --name mongo3 \
+  --network mongo-network \
+  -p 27021:27017 \
+  -e MONGO_INITDB_ROOT_USERNAME=admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=password123 \
+  mongo:latest \
+  --replSet myReplicaSet --bind_ip_all
+
+
+3. Inicializar el Replica Set
+Conéctate al primer MongoDB:
+
+docker exec -it mongo1 mongosh -u admin -p password123 --authenticationDatabase admin
+
+Dentro de mongosh, ejecuta este comando para inicializar el replica set
+
+rs.initiate({
+  _id: "myReplicaSet",
+  members: [
+    { _id: 0, host: "mongo1:27017" },
+    { _id: 1, host: "mongo2:27017" },
+    { _id: 2, host: "mongo3:27017" }
+  ]
+})
+
+Sal del contenedor con exit
+
+
+4. Verificar el estado del Replica Set
+
+docker exec -it mongo1 mongosh -u admin -p password123 --authenticationDatabase admin
+
+Ejecuta: 
+rs.status()
+
+Deberías ver los 3 miembros:
+
+Uno como PRIMARY (servidor principal)
+Dos como SECONDARY (servidores secundarios)
+
+5. Crear el archivo del balnceador nginx.conf
+
+cd /mnt/c/docker-mongo
+nano nginx.conf
+
+stream {
+    upstream mongodb_backend {
+        server mongo1:27017;
+        server mongo2:27017;
+        server mongo3:27017;
+    }
+
+    server {
+        listen 27017;
+        proxy_pass mongodb_backend;
+        proxy_connect_timeout 1s;
+    }
+}
+
+events {
+    worker_connections 1024;
+}
+
+6. Crear el contenedor de Nginx como balanceador de carga
+
+docker run -d \
+  --name nginx-balancer \
+  --network mongo-network \
+  -p 8080:27017 \
+  -v /mnt/c/docker-mongo/nginx.conf:/etc/nginx/nginx.conf:ro \
+  nginx:latest
+
+7. Probar de replicacion 
+Insertar datos y verificar replicación
+
+ Crea una base de datos testdb y colección productos en el contendor (Primary)
+
+ use testdb
+
+db.productos.insertMany([
+  { nombre: "Laptop", precio: 1200 },
+  { nombre: "Mouse", precio: 25 },
+  { nombre: "Teclado", precio: 80 }
+])
+
+Entrar en el base de datos en todos los contenedores y verificar los datos
+
+use testdb
+
+ver valores 
+
+db.productos.find()
+
+
+8. Verifica en cada servidor. Abre 3 ventanas de Compass diferentes
+
+Ventana 1: mongodb://admin:password123@localhost:27019/?authSource=admin
+Ventana 2: mongodb://admin:password123@localhost:27020/?authSource=admin
+Ventana 3: mongodb://admin:password123@localhost:27021/?authSource=admin
+
+O desde la terminal 
+
+docker exec -it mongo1 mongosh -u admin -p password123 --authenticationDatabase admin
+
+docker exec -it mongo2 mongosh -u admin -p password123 --authenticationDatabase admin
+
+docker exec -it mongo3 mongosh -u admin -p password123 --authenticationDatabase admin
+
+otro comando para verificar quien es el PRIMARY Y SECONDARY 
+
+rs.status().members.forEach(m => print(m.name + " - " + m.stateStr))
+
+
+9. Probar caída del PRIMARY
+
+docker stop mongo1
+
+Espera 10-15 segundos y verifica el estado desde mongo2
+
+docker exec -it mongo2 mongosh -u admin -p password123 --authenticationDatabase admin
+
+rs.status().members.forEach(m => print(m.name + " - " + m.stateStr))
+
+Verás que otro servidor se convirtió en PRIMARY automáticamente. Los datos siguen disponibles.
+
+Reinicia mongo1
+
+docker start mongo1
+
+Se unirá automáticamente como SECONDARY.
